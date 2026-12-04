@@ -173,8 +173,15 @@ export function makeServer(options: McpOptions) {
           if (projectDir !== undefined)
             process.chdir(path.resolve(serverDirectory, projectDir));
           await initializeBigBrainAuth(ctx, options);
-          if (!(await checkAuthorization(ctx, false))) {
-            const auth = ctx.bigBrainAuth();
+          const auth = ctx.bigBrainAuth();
+          // Deployment keys authenticate directly with their deployment. The
+          // account authorization endpoint used by checkAuthorization does not
+          // accept them; tool handlers validate the key when loading deployment
+          // credentials.
+          if (
+            auth?.kind !== "deploymentKey" &&
+            !(await checkAuthorization(ctx, false))
+          ) {
             // An explicit URL and admin key bypass account selection.
             const usesAccount =
               options.url === undefined || options.adminKey === undefined;
