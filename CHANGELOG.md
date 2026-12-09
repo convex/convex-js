@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The MCP server now accepts deployment keys without requiring a Convex account
+  login. Deployment keys authenticate directly with their deployment and are
+  validated when an MCP tool loads its deployment credentials.
 - The MCP server's production protections now apply to the deployment a tool
   call loads, not to the deployment selector the agent sends. Selecting
   production by name, or reaching it through a production deploy key or
