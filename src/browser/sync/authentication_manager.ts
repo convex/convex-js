@@ -18,8 +18,10 @@ const MAX_TOKEN_CONFIRMATION_ATTEMPTS = 2;
  * returned token or the token is anticipated to expiring soon
  * based on its `exp` time.
  *
- * If the function throws, the error is logged and handled the same as
- * returning `null`.
+ * If the function throws, the error is logged. When the server has already
+ * accepted a token, the client keeps using it and fetches again once the
+ * server rejects it. Otherwise a throw is handled the same as returning
+ * `null`.
  *
  * See {@link ConvexReactClient.setAuth}.
  *
@@ -345,7 +347,14 @@ export class AuthenticationManager {
       return;
     }
 
-    if (token.value) {
+    if (token.fetchFailed && this.authState.state !== "initialRefetch") {
+      // Keep the token the server accepted. Once it expires, the server's
+      // AuthError triggers reauthentication.
+      this.setAuthState({
+        state: "notRefetching",
+        config: this.authState.config,
+      });
+    } else if (token.value) {
       if (this.syncState.isNewAuth(token.value)) {
         this.setAuthState({
           state: "waitingForServerConfirmationOfFreshToken",
@@ -467,11 +476,13 @@ export class AuthenticationManager {
       `fetching token with config version ${originalConfigVersion}`,
     );
     let token: string | null | undefined;
+    let fetchFailed = false;
     try {
       token = await fetchToken(fetchArgs);
     } catch (error) {
       this.logger.error("Failed to fetch auth token:", error);
       token = null;
+      fetchFailed = true;
     }
     if (this.configVersion !== originalConfigVersion) {
       // This is a stale config
@@ -480,7 +491,7 @@ export class AuthenticationManager {
       );
       return { isFromOutdatedConfig: true };
     }
-    return { isFromOutdatedConfig: false, value: token };
+    return { isFromOutdatedConfig: false, value: token, fetchFailed };
   }
 
   stop() {
