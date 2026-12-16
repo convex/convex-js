@@ -306,6 +306,11 @@ export class RecordingFs implements Filesystem {
     const entries = nodeFs.listDir(dirPath);
     for (const entry of entries) {
       const childPath = path.join(absDirPath, entry.name);
+      if (entry.isSymbolicLink()) {
+        // Record the target, including a missing target for a dangling link.
+        this.exists(childPath);
+        continue;
+      }
       const childSt = nodeFs.stat(childPath);
       this.registerPath(childPath, childSt);
     }
