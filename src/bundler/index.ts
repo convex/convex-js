@@ -506,14 +506,15 @@ function hasModuleDeclaration(source: string, fpath: string): boolean {
   if (!/^\s{0,100}(import|export)\b/m.test(source)) {
     return false;
   }
-  // Only parse candidates where a multiline comment or template could hide the match.
-  if (!source.includes("/*") && !source.includes("`")) {
+  // Only parse candidates where JSX text, a multiline comment, or a template could hide the match.
+  const isTsx = fpath.endsWith(".tsx");
+  if (!isTsx && !source.includes("/*") && !source.includes("`")) {
     return true;
   }
   try {
     const { program } = parseAST(source, {
       sourceType: "module",
-      plugins: fpath.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
+      plugins: isTsx ? ["typescript", "jsx"] : ["typescript"],
     });
     return program.body.some(
       (node) =>

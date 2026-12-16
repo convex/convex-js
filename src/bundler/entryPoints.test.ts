@@ -15,6 +15,10 @@ test("TypeScript entry points require module syntax outside comments", async () 
       path.join(dir, "text.ts"),
       "const text = `\nexport const old = 1;\n`;",
     );
+    writeFileSync(
+      path.join(dir, "copy.tsx"),
+      "const copy = <p>\nexport your data\n</p>;",
+    );
     const active = path.join(dir, "active.ts");
     writeFileSync(active, commented + "\nexport type Id = string;");
     const invalid = path.join(dir, "invalid.ts");
