@@ -489,7 +489,7 @@ export async function entryPoints(
       return true;
     }
     const contents = ctx.fs.readUtf8File(fpath);
-    if (/^\s{0,100}(import|export)/m.test(contents)) {
+    if (hasModuleDeclaration(contents, fpath)) {
       return true;
     }
     logVerbose(
@@ -500,6 +500,32 @@ export async function entryPoints(
   });
 
   return nonEmptyEntryPoints;
+}
+
+function hasModuleDeclaration(source: string, fpath: string): boolean {
+  if (!/^\s{0,100}(import|export)\b/m.test(source)) {
+    return false;
+  }
+  // Only parse candidates where a multiline comment or template could hide the match.
+  if (!source.includes("/*") && !source.includes("`")) {
+    return true;
+  }
+  try {
+    const { program } = parseAST(source, {
+      sourceType: "module",
+      plugins: fpath.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
+    });
+    return program.body.some(
+      (node) =>
+        node.type === "ImportDeclaration" ||
+        node.type.startsWith("Export") ||
+        node.type === "TSImportEqualsDeclaration" ||
+        node.type === "TSExportAssignment",
+    );
+  } catch {
+    // Keep invalid modules in the build so esbuild can report syntax errors.
+    return true;
+  }
 }
 
 // A fallback regex in case we fail to parse the AST.
