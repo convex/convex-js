@@ -67,7 +67,10 @@ export const deploymentCreate = new Command("create")
     new Option("--type <type>", "Deployment type").choices(SUPPORTED_TYPES),
   )
   .option("--region <region>", "Deployment region")
-  .addOption(new Option("--class <class>", "Deployment class").hideHelp())
+  .option(
+    "--class <class>",
+    "Deployment class (e.g. `s16` or `s256`). Defaults to the team's default class.",
+  )
   .option(
     "--select",
     "Select the new deployment. This will update the Convex environment variables in .env.local. Subsequent `npx convex` commands will run against this deployment.",
@@ -78,7 +81,7 @@ export const deploymentCreate = new Command("create")
   )
   .option(
     "--expiration <value>",
-    'When the deployment expires (e.g. "none", "in 7 days", "2026-04-01T00:00:00Z", or a UNIX timestamp in seconds or milliseconds)',
+    'When the deployment expires (e.g. "none", "in 3 days", "2026-04-01T00:00:00Z", or a UNIX timestamp in seconds or milliseconds)',
   )
   .addOption(new Option("--expiry <value>").hideHelp())
   .addOption(new Option("--expires <value>").hideHelp())
@@ -265,7 +268,7 @@ export async function createLocalDeployment(
   select: boolean,
   baseDeployment: { teamSlug: string; projectSlug: string } | null,
 ): Promise<void> {
-  const existing = loadProjectLocalConfig(ctx);
+  const existing = await loadProjectLocalConfig(ctx);
   if (existing) {
     return await ctx.crash({
       exitCode: 1,

@@ -397,7 +397,7 @@ export interface components {
         };
         ManagedBy: "vercel" | {
             oauthApp: string;
-        };
+        } | "agent";
         /** Format: int64 */
         MemberId: number;
         ProjectDetails: {
@@ -409,6 +409,9 @@ export interface components {
             createTime: number;
             prodDeploymentName?: string | null;
             devDeploymentName?: string | null;
+            prodDeploymentReference?: string | null;
+            devDeploymentReference?: string | null;
+            tags: string[];
         };
         /** @description Summary of a project WorkOS environment for list responses - slimmer than
          *     full environment details, uses workos_ prefix for consistency with

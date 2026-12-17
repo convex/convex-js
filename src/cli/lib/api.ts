@@ -1,11 +1,13 @@
 import { Context } from "../../bundler/context.js";
 import { logVerbose, logWarning } from "../../bundler/log.js";
+import { tagSentryWithDeployment } from "./utils/sentryDeploymentTags.js";
 import { getTeamAndProjectFromPreviewAdminKey } from "./deployment.js";
 import {
   assertLocalBackendRunning,
   localDeploymentUrl,
 } from "./localDeployment/run.js";
 import {
+  CONVEX_DEPLOYMENT_ENV_VAR_NAME,
   ThrowingFetchError,
   bigBrainAPI,
   bigBrainAPIMaybeThrows,
@@ -392,7 +394,10 @@ export async function fetchDeploymentCredentialsProvisioningDevOrProdMaybeThrows
   return { adminKey, deploymentUrl: url, deploymentName, reference, isDefault };
 }
 
-async function fetchExistingDevDeploymentCredentialsOrCrash(
+// Returns the member's *default* dev deployment in the project that
+// `deploymentName` belongs to — not `deploymentName` itself. The two only
+// coincide when the member has a single dev deployment in that project.
+async function fetchDefaultDevDeploymentInProjectOf(
   ctx: Context,
   deploymentName: DeploymentName,
 ): Promise<DeploymentAuthResponse> {
@@ -453,7 +458,32 @@ async function handleOwnDev(
           isDefault: false,
         };
       }
-      return await fetchExistingDevDeploymentCredentialsOrCrash(
+      // A configured dev deployment *is* the member's own dev deployment:
+      // authorize it by name. Members can have several dev deployments per
+      // project, so "the default dev in this project" may be a different one.
+      if (projectSelection.deploymentType === "dev") {
+        const credentials = await handleDeploymentName(
+          ctx,
+          projectSelection.deploymentName,
+          projectSelection,
+        );
+        // The `dev:` prefix is only a claim; the authorized deployment's
+        // actual type is authoritative. A mislabelled pin must not let "own
+        // dev" hand back production credentials.
+        if (credentials.deploymentType !== "dev") {
+          return await ctx.crash({
+            exitCode: 1,
+            errorType: "invalid filesystem or env vars",
+            printedMessage:
+              `${CONVEX_DEPLOYMENT_ENV_VAR_NAME} names ${projectSelection.deploymentName} as a dev deployment, ` +
+              `but it is a ${credentials.deploymentType} deployment. Run ${chalkStderr.bold("npx convex dev")} to select a dev deployment.`,
+          });
+        }
+        return credentials;
+      }
+      // A non-dev deployment (prod, preview) only identifies the project;
+      // the member's own dev deployment is the default dev one there.
+      return await fetchDefaultDevDeploymentInProjectOf(
         ctx,
         projectSelection.deploymentName,
       );
@@ -675,7 +705,7 @@ async function handleRefInProject(
     case "local": {
       // The mismatch check for `[team:project:]local` has already happened in
       // `_getDeploymentSelection`, so we only need to load credentials here.
-      const localConfig = loadProjectLocalConfig(ctx);
+      const localConfig = await loadProjectLocalConfig(ctx);
       if (localConfig === null) {
         return ctx.crash({
           exitCode: 1,
@@ -842,12 +872,63 @@ export type DetailedDeploymentCredentials = {
 };
 
 /**
+ * Whether these credentials act on a production deployment. Policy code should
+ * ask this rather than read `deploymentFields`, so every credential source is
+ * classified in one place. Deployments the CLI can't classify, like
+ * self-hosted ones, are not production.
+ */
+export function isProductionDeployment(
+  credentials: DetailedDeploymentCredentials,
+): boolean {
+  const { adminKey, url, deploymentFields } = credentials;
+  // Cloud production admin keys look like `prod:<deploymentName>|...`, which
+  // holds even when the key arrived without deployment metadata.
+  if (
+    adminKey.startsWith("prod:") ||
+    deploymentFields?.deploymentType === "prod"
+  ) {
+    return true;
+  }
+  // Without metadata, fall back on the key and URL: legacy cloud admin keys
+  // have no type prefix and are production (see `deploymentTypeFromAdminKey`).
+  // Self-hosted keys have no prefix either, but are never on convex.cloud.
+  return (
+    deploymentFields === null &&
+    !adminKey.includes(":") &&
+    isConvexCloudUrl(url)
+  );
+}
+
+function isConvexCloudUrl(url: string) {
+  try {
+    // `foo.convex.cloud.` (trailing dot) is the same host to DNS and TLS.
+    return new URL(url).hostname.replace(/\.+$/, "").endsWith(".convex.cloud");
+  } catch {
+    return false;
+  }
+}
+
+/**
  * This is used by most commands to determine which deployment to act on, taking into account the deployment selection flags.
  */
 export async function loadSelectedDeploymentCredentials(
   ctx: Context,
   deploymentSelection: DeploymentSelection,
   { ensureLocalRunning } = { ensureLocalRunning: true },
+): Promise<DetailedDeploymentCredentials> {
+  const credentials = await _loadSelectedDeploymentCredentials(
+    ctx,
+    deploymentSelection,
+    { ensureLocalRunning },
+  );
+  tagSentryWithDeployment(credentials.deploymentFields);
+  return credentials;
+}
+
+async function _loadSelectedDeploymentCredentials(
+  ctx: Context,
+  deploymentSelection: DeploymentSelection,
+  { ensureLocalRunning }: { ensureLocalRunning: boolean },
 ): Promise<DetailedDeploymentCredentials> {
   switch (deploymentSelection.kind) {
     case "existingDeployment":

@@ -29,7 +29,7 @@ export interface components {
             /** Format: double */
             returnBytes?: number | null;
             occInfo?: null | components["schemas"]["OccInfoJson"];
-            willRetry: boolean;
+            willRetry?: boolean | null;
             /** Format: double */
             executionTimestamp: number;
             identityType: string;
@@ -88,7 +88,7 @@ export interface components {
             code: string;
         };
         /** @enum {string} */
-        UdfTypeJson: "Query" | "Mutation" | "Action" | "HttpAction";
+        UdfTypeJson: "Query" | "Mutation" | "Action" | "HttpAction" | "Init";
         UsageStatsJson: {
             /** Format: int64 */
             databaseReadBytes: number;

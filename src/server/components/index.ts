@@ -1,31 +1,39 @@
-import { PropertyValidators } from "../../values/index.js";
+import { convexToJson, PropertyValidators } from "../../values/index.js";
 import { version } from "../../index.js";
 import {
   AnyFunctionReference,
+  FunctionArgs,
   FunctionReference,
   FunctionReference_future,
   FunctionType,
 } from "../api.js";
 import { performAsyncSyscall } from "../impl/syscall.js";
-import { DefaultFunctionArgs } from "../registration.js";
+import { DefaultFunctionArgs, FunctionVisibility } from "../registration.js";
 import {
   AppDefinitionAnalysis,
   ComponentDefinitionAnalysis,
   ComponentDefinitionType,
+  SerializedComponentArg,
 } from "./definition.js";
 import {
+  extractReferencePath,
   getFunctionAddress,
   setReferencePath,
   toReferencePath,
 } from "./paths.js";
+import { functionName } from "../functionName.js";
+import { isSimpleObject } from "../../common/index.js";
 import type {
+  OptionalProperty,
   Validator,
+  VFunction,
   VLiteral,
   VOptional,
   VString,
   VUnion,
 } from "../../values/validators.js";
 import type { Infer } from "../../values/validator.js";
+import type { Value } from "../../values/value.js";
 import { isValidator } from "../../values/validator.js";
 import type { Expand } from "../../type_utils.js";
 export { getFunctionAddress } from "./paths.js";
@@ -48,6 +56,17 @@ export type FunctionHandle<
   Args extends DefaultFunctionArgs = any,
   ReturnType = any,
 > = string & FunctionReference<Type, "internal", Args, ReturnType>;
+
+/**
+ * A {@link FunctionHandle} with the type semantics of {@link FunctionReference_future}.
+ *
+ * @public
+ */
+export type FunctionHandle_future<
+  Type extends FunctionType,
+  Args extends DefaultFunctionArgs = any,
+  ReturnType = any,
+> = string & FunctionReference_future<Type, "internal", Args, ReturnType>;
 
 /**
  * Create a serializable reference to a Convex function.
@@ -91,8 +110,18 @@ interface ComponentExports {
  */
 export type ComponentDefinition<
   Exports extends ComponentExports = any,
-  Env extends EnvDefinition = {},
+  Env extends ComponentEnvDefinition = {},
 > = {
+  /**
+   * TODO: replace the overload below with this when releasing args.
+   *
+   * @internal
+   */
+  use<Definition extends ComponentDefinition<any, any>>(
+    definition: Definition,
+    ...args: UseArgsInternal<Definition>
+  ): InstalledComponent<Definition>;
+
   /**
    * Install a component with the given definition in this component definition.
    *
@@ -128,17 +157,46 @@ export type ComponentDefinition<
   __env: Env;
 };
 
+/**
+ * TODO: replace ComponentDefinition with this when releasing args.
+ *
+ * @internal
+ */
+export type ComponentDefinitionInternal<
+  Exports extends ComponentExports = any,
+  Env extends ComponentEnvDefinition = {},
+  Args extends ComponentArgs = {},
+> = ComponentDefinition<Exports, Env> & {
+  /**
+   * References to this component's own arguments, as declared by the `args`
+   * validator of its init function. Pass one of these in
+   * `component.use(child, { args: { ... } })` to forward an argument to a
+   * child component.
+   */
+  args: ComponentArgRefs<Args>;
+
+  /**
+   * Internal type-only property tracking the init mutation's arguments.
+   *
+   * @deprecated This is a type-only property, don't use it.
+   */
+  __args: Args;
+};
+
 type ComponentDefinitionExports<T extends ComponentDefinition<any, any>> =
   T["__exports"];
 
 type ComponentDefinitionEnv<T extends ComponentDefinition<any, any>> =
   T["__env"];
 
+type ComponentDefinitionArgs<T extends ComponentDefinition<any, any>> =
+  T extends { __args?: infer Args extends ComponentArgs } ? Args : {};
+
 /**
  * The names in an {@link EnvDefinition} whose validators are required (not
  * wrapped in `v.optional(...)`).
  */
-type RequiredEnvKeys<E extends EnvDefinition> = {
+type RequiredEnvKeys<E extends ComponentEnvDefinition> = {
   [K in keyof E]: E[K] extends Validator<any, "optional", any> ? never : K;
 }[keyof E];
 
@@ -174,15 +232,153 @@ type UseArgs<Definition extends ComponentDefinition<any, any>> =
     ? [options?: UseOptions<Definition>]
     : [options: UseOptions<Definition>];
 
-type UseOptionsEnv<E extends EnvDefinition> = Expand<
+/**
+ * {@link UseOptions} plus `args` for the component's init, which is required
+ * exactly when the init has required arguments.
+ *
+ * TODO: replace UseOptions with this when releasing args.
+ *
+ * @internal
+ */
+type UseOptionsInternal<Definition extends ComponentDefinition<any, any>> =
+  Expand<
+    {
+      name?: string;
+      httpPrefix?: string;
+    } & ([RequiredEnvKeys<ComponentDefinitionEnv<Definition>>] extends [never]
+      ? { env?: UseOptionsEnv<ComponentDefinitionEnv<Definition>> }
+      : { env: UseOptionsEnv<ComponentDefinitionEnv<Definition>> }) &
+      ({} extends UseOptionsArgs<ComponentDefinitionArgs<Definition>>
+        ? { args?: UseOptionsArgs<ComponentDefinitionArgs<Definition>> }
+        : { args: UseOptionsArgs<ComponentDefinitionArgs<Definition>> })
+  >;
+
+/**
+ * {@link UseArgs} for a component that may declare an init: `options` is also
+ * mandatory when the init has required arguments.
+ *
+ * TODO: replace UseArgs with this when releasing args.
+ *
+ * @internal
+ */
+type UseArgsInternal<Definition extends ComponentDefinition<any, any>> =
+  {} extends UseOptionsInternal<Definition>
+    ? [options?: UseOptionsInternal<Definition>]
+    : [options: UseOptionsInternal<Definition>];
+
+/**
+ * The values a parent may pass for a component's arguments.
+ *
+ * @internal
+ */
+type UseOptionsArgs<Args extends ComponentArgs> = [keyof Args] extends [never]
+  ? Record<string, never>
+  : Expand<{ [K in keyof Args]: ComponentArgInput<Args[K]> }>;
+
+/**
+ * The arguments of a component's init: what its `args` validator accepts, or
+ * `Record<string, unknown>` for an init without one, which accepts anything.
+ *
+ * TODO: make this public when releasing args.
+ *
+ * @internal
+ */
+export type ComponentArgs = DefaultFunctionArgs;
+
+/**
+ * The value a parent may pass for a given component argument.
+ *
+ * If the type of the argument is a {@link FunctionHandle_future}, a {@link FunctionReference} may be passed in because it is not possible to create function handles when defining a component.
+ *
+ * The parent may also forward its own component arguments to a child component.
+ *
+ * TODO: make this public when releasing args.
+ *
+ * @internal
+ */
+export type ComponentArgInput<T> =
+  | ComponentArgRef<T>
+  | (T extends FunctionHandle_future<infer Type, infer Args, infer Returns>
+      ? FunctionReference_future<Type, FunctionVisibility, Args, Returns>
+      : T extends (infer Element extends Value)[]
+        ? ComponentArgInput<Element>[]
+        : T extends { [key: string]: Value | undefined }
+          ?
+              | { [K in keyof T]: ComponentArgInput<T[K]> }
+              // The backend resolves an installed component to an object of
+              // handles to its exports.
+              | InstalledComponent<
+                  ComponentDefinition<ComponentExportsForArg<T>, any>
+                >
+          : T);
+
+/**
+ * What a component must export to be passed to an argument of type `T`.
+ *
+ * For example, to pass a component as `{ fns: { ping: FunctionHandle<"mutation"> } }`,
+ * it must export a mutation at `fns.ping`.
+ */
+type ComponentExportsForArg<T> =
+  T extends FunctionHandle_future<infer Type, infer Args, infer Returns>
+    ? FunctionReference_future<Type, FunctionVisibility, Args, Returns>
+    : T extends { [key: string]: Value | undefined }
+      ? { [K in keyof T]: ComponentExportsForArg<T[K]> }
+      : never;
+
+/**
+ * A reference to one of a component's own arguments, produced by
+ * `component.args.<NAME>`. Pass this in `component.use(child, { args: ... })`
+ * to forward the argument to a child component.
+ *
+ * TODO: make this public when releasing args.
+ *
+ * @internal
+ */
+export type ComponentArgRef<T = any> = {
+  __componentArgRef: string;
+
+  __argType: T;
+};
+
+/**
+ * Compute the typed `args` namespace from an init mutation's arguments.
+ *
+ * TODO: make this public when releasing args.
+ *
+ * @internal
+ */
+export type ComponentArgRefs<Args extends ComponentArgs> = {
+  [K in keyof Args & string]-?: ComponentArgRef<Args[K]>;
+};
+
+/**
+ * What a parent can bind to one of its child's env vars: one of the parent's
+ * own env vars whose type fits, or a value. For a `v.function()` env var, the
+ * value is a function reference that the backend resolves to a handle.
+ */
+type EnvBindingInput<V extends Validator<any, any, any>> = [
+  EnvRef<string, Infer<V>>,
+  V extends VFunction<infer Handle, any>
+    ? NonNullable<Handle> extends FunctionHandle_future<
+        infer Type,
+        infer Args,
+        infer Returns
+      >
+      ? FunctionReference_future<Type, FunctionVisibility, Args, Returns>
+      : FunctionReference_future<any, FunctionVisibility>
+    : Infer<V>,
+  // Indexing the tuple gives IntelliSense the union of the input types.
+][number];
+
+type UseOptionsEnv<E extends ComponentEnvDefinition> = Expand<
   {
-    [K in keyof E as E[K] extends Validator<any, "optional", any> ? never : K]:
-      | Infer<E[K]>
-      | EnvRef;
+    [K in keyof E as E[K] extends Validator<any, "optional", any>
+      ? never
+      : K]: EnvBindingInput<E[K]>;
   } & {
     [K in keyof E as E[K] extends Validator<any, "optional", any>
       ? K
-      : never]?: Infer<E[K]> | EnvRef | undefined;
+      : never]?: EnvBindingInput<E[K]> | undefined;
   }
 >;
 
@@ -227,6 +423,22 @@ export type EnvDefinition = Record<
 >;
 
 /**
+ * A definition of a component's environment variables. Beyond the string-like
+ * validators an {@link EnvDefinition} allows, a component can declare
+ * `v.function(...)` env vars, which its parent binds to a function reference
+ * in `app.use(component, { env: { ... } })`. The component reads the bound
+ * function's handle.
+ *
+ * @public
+ */
+export type ComponentEnvDefinition = Record<
+  string,
+  | StringLikeValidator
+  | VOptional<StringLikeValidator>
+  | VFunction<any, OptionalProperty>
+>;
+
+/**
  * Compute the typed environment object from an {@link EnvDefinition}.
  *
  * Required entries get the validator's inferred string type; optional
@@ -234,7 +446,7 @@ export type EnvDefinition = Record<
  *
  * @public
  */
-export type EnvFromDefinition<E extends EnvDefinition> = Expand<
+export type EnvFromDefinition<E extends ComponentEnvDefinition> = Expand<
   {
     [K in keyof E as E[K] extends Validator<any, "optional", any>
       ? never
@@ -252,9 +464,20 @@ export type EnvFromDefinition<E extends EnvDefinition> = Expand<
  * bind a child's declared env var to the parent's env var by reference
  * instead of snapshotting its current value.
  *
+ * `T` is the type of the value being forwarded. A parent `v.string()` env var
+ * cannot be forwarded to a child `v.literal("ready")` env var, and a parent
+ * query handle cannot be forwarded to a child mutation env var.
+ *
+ * To bind a function directly, pass a function reference such as
+ * `internal.jobs.complete` as the env value.
+ *
  * @public
  */
-export type EnvRef<K extends string = string> = { __envVarRef: K };
+export type EnvRef<K extends string = string, T = any> = {
+  __envVarRef: K;
+
+  __envVarType: T;
+};
 
 /**
  * Compute the typed `env` namespace object from an {@link EnvDefinition}.
@@ -262,8 +485,8 @@ export type EnvRef<K extends string = string> = { __envVarRef: K };
  *
  * @public
  */
-export type EnvRefFromDefinition<E extends EnvDefinition> = {
-  [K in keyof E & string]: EnvRef<K>;
+export type EnvRefFromDefinition<E extends ComponentEnvDefinition> = {
+  [K in keyof E & string]: EnvRef<K, Infer<E[K]>>;
 };
 
 /**
@@ -284,6 +507,16 @@ export type EnvFromAppDefinition<A> =
  * This API is unstable and may change in subsequent releases.
  */
 export type AppDefinition<Env extends EnvDefinition = EnvDefinition> = {
+  /**
+   * TODO: replace the overload below with this when releasing args.
+   *
+   * @internal
+   */
+  use<Definition extends ComponentDefinition<any, any>>(
+    definition: Definition,
+    ...args: UseArgsInternal<Definition>
+  ): InstalledComponent<Definition>;
+
   /**
    * Install a component with the given definition in this component definition.
    *
@@ -319,18 +552,22 @@ interface ExportTree {
 
 type CommonDefinitionData = {
   _isRoot: boolean;
-  _childComponents: [
-    string,
-    ImportedComponentDefinition,
-    Record<string, any> | null,
-    string | undefined,
-  ][];
+  _childComponents: ChildComponent[];
   _exportTree: ExportTree;
 };
+
+type ChildComponent = [
+  name: string,
+  definition: ImportedComponentDefinition,
+  env: Record<string, any> | null,
+  httpPrefix: string | undefined,
+  args: Record<string, any> | null,
+];
 
 type ComponentDefinitionData = CommonDefinitionData & {
   _env: PropertyValidators;
   _name: string;
+  _init?: string;
   _onInitCallbacks: Record<string, (argsStr: string) => string>;
 };
 type AppDefinitionData = CommonDefinitionData & {
@@ -403,6 +640,26 @@ function createEnvRefs(
   return new Proxy({}, handler);
 }
 
+function createComponentArgRefs(): any {
+  const handler: ProxyHandler<any> = {
+    get(_, prop: string | symbol) {
+      if (typeof prop !== "string") {
+        return undefined;
+      }
+      return { __componentArgRef: prop };
+    },
+  };
+  return new Proxy({}, handler);
+}
+
+function isArgRef(value: unknown): value is ComponentArgRef {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as ComponentArgRef).__componentArgRef === "string"
+  );
+}
+
 function isEnvRef(value: unknown): value is EnvRef {
   return (
     typeof value === "object" &&
@@ -418,6 +675,7 @@ function use<Definition extends ComponentDefinition<any, any>>(
     name?: string;
     httpPrefix?: string;
     env?: Record<string, any>;
+    args?: Record<string, any>;
   },
 ): InstalledComponent<Definition> {
   // At runtime an imported component will have this shape.
@@ -464,11 +722,21 @@ function use<Definition extends ComponentDefinition<any, any>>(
     }
   }
 
+  const argValues: Record<string, any> = {};
+  if (options?.args) {
+    for (const [key, value] of Object.entries(options.args)) {
+      if (value !== undefined) {
+        argValues[key] = value;
+      }
+    }
+  }
+
   this._childComponents.push([
     name,
     importedComponentDefinition,
     envValues,
     httpPrefix,
+    argValues,
   ]);
   return new InstalledComponent(definition, name);
 }
@@ -540,12 +808,7 @@ function normalizeHttpPrefix(prefix: string): string {
 }
 
 function buildHttpMounts(
-  childComponents: [
-    string,
-    ImportedComponentDefinition,
-    Record<string, any> | null,
-    string | undefined,
-  ][],
+  childComponents: ChildComponent[],
 ): Record<string, string> {
   const httpMounts: Record<string, string> = {};
   for (const [name, , , httpPrefix] of childComponents) {
@@ -559,21 +822,16 @@ function buildHttpMounts(
 
 type SerializedEnvArg =
   | { type: "value"; value: string }
-  | { type: "envVar"; name: string };
+  | { type: "envVar"; name: string }
+  | { type: "reference"; reference: string };
 
-function serializeChildComponents(
-  childComponents: [
-    string,
-    ImportedComponentDefinition,
-    Record<string, any> | null,
-    string | undefined,
-  ][],
-): {
+function serializeChildComponents(childComponents: ChildComponent[]): {
   name: string;
   path: string;
   env: [string, SerializedEnvArg][] | null;
+  args: [string, SerializedComponentArg][];
 }[] {
-  return childComponents.map(([name, definition, p]) => {
+  return childComponents.map(([name, definition, p, , a]) => {
     // Note: httpPrefix (4th element) is used separately in buildHttpMounts()
     let env: [string, SerializedEnvArg][] | null = null;
     if (p !== null) {
@@ -586,13 +844,29 @@ function serializeChildComponents(
           env.push([name, { type: "envVar", name: value.__envVarRef }]);
         } else if (typeof value === "string") {
           env.push([name, { type: "value", value }]);
+        } else if (
+          isFunctionReferenceObject(value) &&
+          serializeReference(value) !== undefined
+        ) {
+          env.push([
+            name,
+            { type: "reference", reference: serializeReference(value)! },
+          ]);
         } else {
           throw new Error(
-            `Env var "${name}" must be a string or an env var reference. ` +
-              `Received: ${typeof value}`,
+            `Env var "${name}" must be a string, an env var reference, or a ` +
+              `function reference. Received: ${typeof value}`,
           );
         }
       }
+    }
+    // args must always be a list. This is needed for compatibility for older backends before the legacy args validator code path was removed
+    const args: [string, SerializedComponentArg][] = [];
+    for (const [name, value] of Object.entries(a ?? {})) {
+      if (value === undefined) {
+        continue;
+      }
+      args.push([name, serializeComponentArg(name, value)]);
     }
     // we know that components carry this extra information
     const path = definition.componentDefinitionPath;
@@ -605,10 +879,91 @@ function serializeChildComponents(
     return {
       name: name!,
       path: path!,
-      args: [],
       env,
+      args,
     };
   });
+}
+
+/**
+ * The serialized `Reference` for `internal.module.func` or
+ * `components.sibling.module.func` passed to `use()`.
+ */
+function serializeReference(value: any): string | undefined {
+  const address = getFunctionAddress(value);
+  if (address.name !== undefined) {
+    return `_reference/function/${address.name}`;
+  }
+  return address.reference;
+}
+
+/**
+ * Serialize one argument passed in `use(component, { args })`.
+ */
+function serializeComponentArg(
+  path: string,
+  value: any,
+): SerializedComponentArg {
+  if (isEnvRef(value)) {
+    throw new Error(
+      `Component argument "${path}" can't be an environment variable. ` +
+        `Pass it with the \`env\` option instead.`,
+    );
+  }
+  // `component.args.limit`, from the parent's own `defineComponent(...)`
+  if (isArgRef(value)) {
+    return { type: "parentArgument", name: value.__componentArgRef };
+  }
+  if (isFunctionReferenceObject(value)) {
+    const reference = serializeReference(value);
+    if (reference === undefined) {
+      throw new Error(`Component argument "${path}" isn't a valid argument.`);
+    }
+    return { type: "reference", reference };
+  }
+  // Arrays and objects containing any of the above; ones that don't are
+  // serialized as plain values below.
+  if (Array.isArray(value)) {
+    const elements = value.map((element, i) =>
+      serializeComponentArg(`${path}[${i}]`, element),
+    );
+    if (elements.some((element) => element.type !== "value")) {
+      return { type: "array", elements };
+    }
+  } else if (
+    typeof value === "object" &&
+    value !== null &&
+    isSimpleObject(value)
+  ) {
+    const fields: [string, SerializedComponentArg][] = Object.entries(value)
+      .filter(([, field]) => field !== undefined)
+      .map(([key, field]) => [
+        key,
+        serializeComponentArg(`${path}.${key}`, field),
+      ]);
+    if (fields.some(([, field]) => field.type !== "value")) {
+      return { type: "object", fields };
+    }
+  }
+  try {
+    return { type: "value", value: JSON.stringify(convexToJson(value)) };
+  } catch (e: any) {
+    throw new Error(
+      `Component argument "${path}" isn't a valid argument: ${e.message}. `,
+    );
+  }
+}
+
+/**
+ * Whether `value` is a FunctionReference in object form (returns false for a FunctionHandle)
+ */
+function isFunctionReferenceObject(value: any): boolean {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  return (
+    value[functionName] !== undefined || extractReferencePath(value) !== null
+  );
 }
 
 function exportComponentForAnalysis(
@@ -641,13 +996,14 @@ function exportComponentForAnalysis(
     httpMounts,
     exports: serializeExportTree(this._exportTree),
     ...(envVars.length > 0 ? { envVars } : {}),
+    ...(this._init !== undefined ? { init: this._init } : {}),
   };
 }
 
 // This is what is actually contained in a ComponentDefinition.
 type RuntimeComponentDefinition = Omit<
-  ComponentDefinition<any, any>,
-  "__exports" | "__env"
+  ComponentDefinitionInternal<any, any, any>,
+  "__exports" | "__env" | "__args"
 > &
   ComponentDefinitionData & {
     export: () => ComponentDefinitionAnalysis;
@@ -673,13 +1029,40 @@ type RuntimeAppDefinition = Omit<AppDefinition<any>, "__env"> &
  */
 export function defineComponent<
   Exports extends ComponentExports = any,
-  const Env extends EnvDefinition = {},
+  const Env extends ComponentEnvDefinition = {},
 >(
   name: string,
   options?: {
     env?: Env;
   },
-): ComponentDefinition<Exports, Env> {
+): ComponentDefinition<Exports, Env>;
+/**
+ * TODO: make this overload public when releasing args.
+ *
+ * @internal
+ */
+export function defineComponent<
+  Exports extends ComponentExports = any,
+  const Env extends ComponentEnvDefinition = {},
+  Init extends FunctionReference<"mutation", "internal"> = FunctionReference<
+    "mutation",
+    "internal",
+    {}
+  >,
+>(
+  name: string,
+  options: {
+    env?: Env;
+    init: Init;
+  },
+): ComponentDefinitionInternal<Exports, Env, FunctionArgs<Init>>;
+export function defineComponent(
+  name: string,
+  options?: {
+    env?: ComponentEnvDefinition;
+    init?: FunctionReference<"mutation", "internal">;
+  },
+): ComponentDefinitionInternal<any, any, any> {
   const envValidators: PropertyValidators = {};
   if (options?.env) {
     for (const [key, decl] of Object.entries(options.env)) {
@@ -693,6 +1076,18 @@ export function defineComponent<
     }
   }
 
+  let init: string | undefined;
+  if (options?.init !== undefined) {
+    const address = getFunctionAddress(options.init);
+    if (address.name === undefined) {
+      throw new Error(
+        `The \`init\` option of component "${name}" must be a function in ` +
+          `this component, e.g. \`internal.init.myInit\`.`,
+      );
+    }
+    init = address.name;
+  }
+
   const ret: RuntimeComponentDefinition = {
     _isRoot: false,
     _name: name,
@@ -700,15 +1095,17 @@ export function defineComponent<
     _childComponents: [],
     _exportTree: {},
     _onInitCallbacks: {},
+    ...(init !== undefined ? { _init: init } : {}),
 
     env: createEnvRefs(`component "${name}"`, options?.env),
+    args: createComponentArgRefs(),
 
     export: exportComponentForAnalysis,
     use,
 
-    ...({} as { __exports: any; __env: any }),
+    ...({} as { __exports: any; __env: any; __args: any }),
   };
-  return ret as any as ComponentDefinition<Exports, Env>;
+  return ret as any;
 }
 
 /**

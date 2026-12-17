@@ -10,7 +10,10 @@ import {
   showSpinnerIfSlow,
   stopSpinner,
 } from "../../bundler/log.js";
+import { printAgentDocsReminder } from "./aiFiles/agentDocsPointer.js";
+import { printAuthMdReminder } from "./authMdReminder.js";
 import { runPush } from "./components.js";
+import { copyEnvFileDeployKey } from "./deploymentSelection.js";
 import { performance } from "perf_hooks";
 import path from "path";
 import { LogManager, LogMode, watchLogs } from "./logs.js";
@@ -30,7 +33,10 @@ import {
   syncAuthKitConfigAfterPush,
   ensureAuthKitProvisionedBeforeBuild,
 } from "./workos/workos.js";
-import { handleDashboard } from "./localDeployment/dashboard.js";
+import {
+  dashboardUrlForPort,
+  handleDashboard,
+} from "./localDeployment/dashboard.js";
 import { loadDeploymentConfig } from "./localDeployment/filePaths.js";
 import { LocalDeploymentError } from "./localDeployment/errors.js";
 
@@ -94,7 +100,7 @@ export async function devAgainstDeployment(
     credentials.deploymentType === "anonymous" &&
     credentials.deploymentName !== null
   ) {
-    const deploymentConfig = loadDeploymentConfig(
+    const deploymentConfig = await loadDeploymentConfig(
       ctx,
       "anonymous",
       credentials.deploymentName,
@@ -109,7 +115,7 @@ export async function devAgainstDeployment(
         ),
       });
     }
-    await handleDashboard(
+    const { dashboardPort } = await handleDashboard(
       ctx,
       {
         name: credentials.deploymentName,
@@ -119,6 +125,9 @@ export async function devAgainstDeployment(
       {
         backendVersion: credentials.backendVersion,
       },
+    );
+    logMessage(
+      `View the Convex dashboard at ${dashboardUrlForPort(dashboardPort)}`,
     );
   }
 
@@ -164,6 +173,8 @@ export async function devAgainstDeployment(
             : "no verification",
         warnOnSlowSchemaValidation: true,
         message: null,
+        agentDocsPointer: "write",
+        allowHumanWrite: true,
       },
       devOptions,
     ),
@@ -193,7 +204,9 @@ export async function watchAndPush(
   let ran = false;
   let pushed = false;
   let shellChild: ChildProcess | undefined;
-  let shellExited: Promise<void> | undefined;
+  // Resolves once the `--start` command exits. `failureExit` is the
+  // in-flight `flushAndExit(1)` if it failed.
+  let shellExited: Promise<{ failureExit?: Promise<never> }> | undefined;
   let shellCleanupHandle: string | undefined;
   let shellSigintListener: (() => void) | undefined;
   let tableNameTriggeringRetry;
@@ -211,6 +224,7 @@ export async function watchAndPush(
         outerCtx.bigBrainAuth(),
         isFirstPush,
       );
+      copyEnvFileDeployKey(outerCtx, ctx);
       options.logManager?.beginDeploy();
       showSpinner("Preparing Convex functions...");
       try {
@@ -226,6 +240,11 @@ export async function watchAndPush(
             end - start,
           )})`,
         );
+        // `--once` repeats them on exit instead, after anything `--run` prints.
+        if (!cmdOptions.once) {
+          printAgentDocsReminder();
+          printAuthMdReminder();
+        }
 
         // Sync AuthKit configuration if it has changed
         const { projectConfig } = await readProjectConfig(ctx);
@@ -326,30 +345,31 @@ export async function watchAndPush(
                 }
                 await shellExited;
               });
-              shellExited = new Promise<void>((resolve) => {
+              // A failed --start command exits from here. A long-running
+              // `convex dev`, whose loop is blocked on watchers, ends right
+              // away. With --once or --until-success, the `finally` below
+              // awaits the `flushAndExit(1)` Promise.
+              shellExited = new Promise((resolve) => {
                 shellChild!.on("error", (error) => {
                   logError(
                     `Failed to run command \`${shellCommand}\`: ${error.message}`,
                   );
                   shellChild = undefined;
-                  resolve();
-                  void outerCtx.flushAndExit(1);
+                  resolve({ failureExit: outerCtx.flushAndExit(1) });
                 });
                 shellChild!.on("exit", (code, signal) => {
                   shellChild = undefined;
-                  resolve();
                   // If killed by a signal (e.g. from cleanup on shutdown),
                   // don't treat it as a failure — convex dev is already
                   // shutting down.
-                  if (signal) {
+                  if (signal || code === null || code === 0) {
+                    resolve({});
                     return;
                   }
-                  if (code !== null && code !== 0) {
-                    logError(
-                      `Command \`${shellCommand}\` exited with code ${code}`,
-                    );
-                    void outerCtx.flushAndExit(1);
-                  }
+                  logError(
+                    `Command \`${shellCommand}\` exited with code ${code}`,
+                  );
+                  resolve({ failureExit: outerCtx.flushAndExit(1) });
                 });
               });
               break;
@@ -376,8 +396,13 @@ export async function watchAndPush(
           // eslint-disable-next-line no-restricted-syntax
           throw e;
         }
+        // A fatal error, such as a declined large-index confirmation on
+        // `convex dev --prod`, ends `convex dev` in both --once and watch
+        // modes. Exit here with the code passed to `ctx.crash`, since
+        // `devAgainstDeployment` calls `flushAndExit(0)` once this returns.
+        // `WatchContext.crash` already sent the error to Sentry.
         if (e.errorType === "fatal") {
-          break;
+          return await outerCtx.flushAndExit(e.exitCode ?? 1);
         }
         // Retry after an exponential backoff if we hit a transient error.
         if (e.errorType === "transient" || e.errorType === "already handled") {
@@ -420,6 +445,8 @@ export async function watchAndPush(
         // in any edge cases that didn't call `logFailure`
         // before throwing.
         stopSpinner();
+        printAgentDocsReminder();
+        printAuthMdReminder();
       }
       if (cmdOptions.once) {
         return;
@@ -454,15 +481,16 @@ export async function watchAndPush(
     // Ctrl+C during the wait still forwards to the child. On signal
     // exit (e.g. Ctrl+C), the registered cleanup handler will have
     // already killed it.
-    if (shellExited) {
-      await shellExited;
-    }
+    const shellResult = shellExited ? await shellExited : undefined;
     if (shellSigintListener) {
       process.off("SIGINT", shellSigintListener);
       shellSigintListener = undefined;
     }
     if (shellCleanupHandle) {
       outerCtx.removeCleanup(shellCleanupHandle);
+    }
+    if (shellResult?.failureExit) {
+      await shellResult.failureExit;
     }
   }
 }

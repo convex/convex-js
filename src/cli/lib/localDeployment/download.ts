@@ -19,20 +19,21 @@ import {
   saveGlobalDashboardConfig,
   executableName,
 } from "./filePaths.js";
-import child_process from "child_process";
-import { promisify } from "util";
+import { chmod, stat } from "fs/promises";
 import { Readable } from "stream";
 import { TempPath, nodeFs, withTmpDir } from "../../../bundler/fs.js";
 import { recursivelyDelete, recursivelyCopy } from "../fsUtils.js";
 import { LocalDeploymentError } from "./errors.js";
 import type { ProgressBarInstance } from "../../../vendor/progress/index.js";
 import path from "path";
+import { isValidBackendVersion } from "./utils.js";
 
 async function makeExecutable(p: string) {
   switch (process.platform) {
     case "darwin":
     case "linux": {
-      await promisify(child_process.exec)(`chmod +x ${p}`);
+      const { mode } = await stat(p);
+      await chmod(p, mode | 0o111);
     }
   }
 }
@@ -67,6 +68,7 @@ async function _ensureBackendBinaryDownloaded(
   ctx: Context,
   version: string,
 ): Promise<{ binaryPath: string; version: string }> {
+  await assertValidBackendVersion(ctx, version);
   logVerbose(`Ensuring backend binary downloaded for version ${version}`);
   const existingDownload = await checkForExistingDownload(ctx, version);
   if (existingDownload !== null) {
@@ -78,6 +80,19 @@ async function _ensureBackendBinaryDownloaded(
   }
   const binaryPath = await downloadBackendBinary(ctx, version);
   return { version, binaryPath };
+}
+
+async function assertValidBackendVersion(ctx: Context, version: string) {
+  if (!isValidBackendVersion(version)) {
+    return await ctx.crash({
+      exitCode: 1,
+      errorType: "fatal",
+      printedMessage: "Invalid local backend version",
+      errForSentry: new LocalDeploymentError(
+        `Invalid local backend version: ${JSON.stringify(version)}`,
+      ),
+    });
+  }
 }
 
 let cachedLatestVersion: string | null = null;
@@ -326,6 +341,7 @@ async function downloadZipFile(
 }
 
 export async function ensureDashboardDownloaded(ctx: Context, version: string) {
+  await assertValidBackendVersion(ctx, version);
   const config = loadGlobalDashboardConfig(ctx);
   if (config !== null && config.version === version) {
     return;

@@ -51,6 +51,20 @@ function getModule(importPath: string): { name: string; dirName: string } {
   }
 }
 
+/**
+ * Resolve symlinks so that two paths to the same installed package compare
+ * equal. Package managers like pnpm link each workspace package's
+ * `node_modules/<pkg>` to a shared store directory, so the same package can be
+ * reached through several different paths.
+ */
+function realPathOrSelf(ctx: Context, p: string): string {
+  try {
+    return ctx.fs.realpath(p);
+  } catch {
+    return p;
+  }
+}
+
 export type ExternalPackage = {
   path: string;
 };
@@ -85,7 +99,11 @@ export function createExternalPlugin(
               module.dirName,
               args.resolveDir,
             );
-            if (resolved && externalPackage.path === resolved) {
+            if (
+              resolved &&
+              realPathOrSelf(ctx, externalPackage.path) ===
+                realPathOrSelf(ctx, resolved)
+            ) {
               // Mark as external.
               externalModuleNames.add(module.name);
               return { path: args.path, external: true };
@@ -191,6 +209,17 @@ export function shouldMarkExternal(
     packageJsonVersion.startsWith("git+file://")
   ) {
     // Bundle instead of marking as external.
+    return false;
+  }
+  if (
+    packageJsonVersion.startsWith("workspace:") ||
+    packageJsonVersion.startsWith("link:") ||
+    packageJsonVersion.startsWith("portal:")
+  ) {
+    // The package's source is a directory in this repo, not the npm registry.
+    // `buildDepsInner` in node-executor/src/build_deps.ts runs `npm install`
+    // with only the package name and version, so marking it external would
+    // install whichever public package has that name and version.
     return false;
   }
   if (

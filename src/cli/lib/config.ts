@@ -47,21 +47,21 @@ export { productionProvisionHost, provisionHost } from "./utils/utils.js";
 
 /** Type representing WorkOS AuthKit integration configuration. */
 export interface AuthKitConfigureSettings {
-  redirectUris?: string[];
-  appHomepageUrl?: string;
-  corsOrigins?: string[];
+  redirectUris?: string[] | undefined;
+  appHomepageUrl?: string | undefined;
+  corsOrigins?: string[] | undefined;
 }
 
 export interface AuthKitEnvironmentConfig {
-  environmentType?: "development" | "staging" | "production";
-  configure?: false | AuthKitConfigureSettings;
-  localEnvVars?: false | Record<string, string>;
+  environmentType?: "development" | "staging" | "production" | undefined;
+  configure?: false | AuthKitConfigureSettings | undefined;
+  localEnvVars?: false | Record<string, string> | undefined;
 }
 
 export interface AuthKitConfig {
-  dev?: AuthKitEnvironmentConfig;
-  preview?: AuthKitEnvironmentConfig;
-  prod?: AuthKitEnvironmentConfig;
+  dev?: AuthKitEnvironmentConfig | undefined;
+  preview?: AuthKitEnvironmentConfig | undefined;
+  prod?: AuthKitEnvironmentConfig | undefined;
 }
 /**
  * convex.json file parsing notes
@@ -84,38 +84,46 @@ export interface ProjectConfig {
     externalPackages: string[];
     // nodeVersion has no default value, its presence/absence is meaningful
     nodeVersion?: string | undefined;
+    // Absent means the backend's default size.
+    defaultMemoryMb?: number | undefined;
   };
   generateCommonJSApi: boolean;
 
   codegen: {
     staticApi: boolean;
     staticDataModel: boolean;
-    legacyComponentApi?: boolean;
-    fileType?: "ts" | "js/dts";
+    legacyComponentApi?: boolean | undefined;
+    fileType?: "ts" | "js/dts" | undefined;
   };
 
-  bundler?: {
-    includeSourcesContent?: boolean;
-  };
+  bundler?:
+    | {
+        includeSourcesContent?: boolean;
+      }
+    | undefined;
 
-  typescriptCompiler?: TypescriptCompiler;
+  typescriptCompiler?: TypescriptCompiler | undefined;
 
   // WorkOS AuthKit integration configuration
   authKit?: AuthKitConfig | undefined;
 
   // Convex AI files user preferences.
-  aiFiles?: {
-    // When false, disables all AI files prompts and staleness messages.
-    enabled?: boolean;
-    // @deprecated use `enabled` instead.
-    disableStalenessMessage?: boolean;
-    // Configuration for agent skills installed by Convex.
-    skills?: {
-      // List of agents to install skills for (e.g. 'claude-code', 'codex', 'cursor').
-      // Defaults to ['claude-code', 'codex'].
-      agents?: string[];
-    };
-  };
+  aiFiles?:
+    | {
+        // When false, disables all AI files prompts and staleness messages.
+        enabled?: boolean | undefined;
+        // @deprecated use `enabled` instead.
+        disableStalenessMessage?: boolean | undefined;
+        // Configuration for agent skills installed by Convex.
+        skills?:
+          | {
+              // List of agents to install skills for (e.g. 'claude-code', 'codex', 'cursor').
+              // Defaults to ['claude-code', 'codex'].
+              agents?: string[] | undefined;
+            }
+          | undefined;
+      }
+    | undefined;
 }
 
 export interface Config {
@@ -125,6 +133,7 @@ export interface Config {
   schemaId?: string;
   udfServerVersion?: string;
   nodeVersion?: string | undefined;
+  nodeDefaultMemoryMb?: number | undefined;
 }
 
 export interface ConfigWithModuleHashes {
@@ -208,7 +217,7 @@ const AuthKitConfigureSchema = z.union([
 
 const AuthKitLocalEnvVarsSchema = z.union([
   z.literal(false),
-  z.record(z.string()),
+  z.record(z.string(), z.string()),
 ]);
 
 const AuthKitEnvironmentConfigSchema = z.object({
@@ -275,6 +284,11 @@ const NodeSchema = z.object({
     .string()
     .optional()
     .describe("The Node.js version to use for Node.js functions"),
+  defaultMemoryMb: z
+    .number()
+    .int()
+    .optional()
+    .describe("Memory in MB for every Node.js action in the deployment"),
 });
 
 const CodegenSchema = z.object({
@@ -334,7 +348,7 @@ const createProjectConfigSchema = (strict: boolean) => {
       staticApi: false,
       staticDataModel: false,
     }),
-    bundler: bundlerSchema.default({ includeSourcesContent: false }).optional(),
+    bundler: bundlerSchema.optional(),
     generateCommonJSApi: z.boolean().default(false),
     typescriptCompiler: z
       .enum(["tsc", "tsgo"])
@@ -709,6 +723,7 @@ export async function configFromProjectConfig(
       // if the CLI is installed globally.
       udfServerVersion: version,
       nodeVersion: projectConfig.node.nodeVersion,
+      nodeDefaultMemoryMb: projectConfig.node.defaultMemoryMb,
     },
     bundledModuleInfos,
   };
@@ -812,7 +827,10 @@ export async function pullConfig(
         // This field is not stored in the backend, which is ok since it is also
         // not used to diff configs.
         externalPackages: [],
-        nodeVersion: data.nodeVersion,
+        // The backend sends `null` when unset, and `diffConfig` compares
+        // against `undefined` from `convex.json`.
+        nodeVersion: data.nodeVersion ?? undefined,
+        defaultMemoryMb: data.nodeDefaultMemoryMb ?? undefined,
       },
       // This field is not stored in the backend, it only affects the client.
       generateCommonJSApi: false,
@@ -906,6 +924,19 @@ export function diffConfig(
     }
     if (newConfig.nodeVersion) {
       diff += `[+] ${newConfig.nodeVersion}\n`;
+    }
+  }
+
+  if (
+    oldConfig.projectConfig.node.defaultMemoryMb !==
+    newConfig.nodeDefaultMemoryMb
+  ) {
+    diff += "Change the memory size for Node.js actions:\n";
+    if (oldConfig.projectConfig.node.defaultMemoryMb) {
+      diff += `[-] ${oldConfig.projectConfig.node.defaultMemoryMb} MB\n`;
+    }
+    if (newConfig.nodeDefaultMemoryMb) {
+      diff += `[+] ${newConfig.nodeDefaultMemoryMb} MB\n`;
     }
   }
 

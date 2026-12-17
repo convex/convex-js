@@ -1,9 +1,6 @@
 import { z } from "zod";
 import { ConvexTool } from "./index.js";
-import { loadSelectedDeploymentCredentials } from "../../api.js";
-import { runSystemQuery } from "../../run.js";
-import { getMcpDeploymentSelection } from "../requestContext.js";
-import { convexToJson } from "../../../../values/index.js";
+import { fetchApiSpec } from "../../apiSpec.js";
 
 const inputSchema = z.object({
   deploymentSelector: z
@@ -36,25 +33,14 @@ export const FunctionSpecTool: ConvexTool<
   inputSchema,
   outputSchema,
   handler: async (ctx, args) => {
-    const { projectDir, deployment } = ctx.decodeDeploymentSelectorUnchecked(
+    const { credentials } = await ctx.resolveDeploymentSelector(
       args.deploymentSelector,
+      "readOnlyNoPii",
     );
-    process.chdir(projectDir);
-    const deploymentSelection = await getMcpDeploymentSelection(
-      ctx,
-      deployment,
-    );
-    const credentials = await loadSelectedDeploymentCredentials(
-      ctx,
-      deploymentSelection,
-    );
-    const functions = await runSystemQuery(ctx, {
+    return await fetchApiSpec(ctx, {
       deploymentUrl: credentials.url,
       adminKey: credentials.adminKey,
-      functionName: "_system/cli/modules:apiSpec",
       componentPath: undefined,
-      args: {},
     });
-    return convexToJson(functions);
   },
 };

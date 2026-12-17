@@ -12,6 +12,7 @@ import { Value, convexToJson, jsonToConvex } from "../../values/value.js";
 import { Context, OneoffCtx } from "../../bundler/context.js";
 import { logFinishedStep, logMessage, logOutput } from "../../bundler/log.js";
 import {
+  convexErrorMessage,
   permissionDeniedErrorMessage,
   waitForever,
   waitUntilCalled,
@@ -20,6 +21,7 @@ import JSON5 from "json5";
 import path from "path";
 import { readProjectConfig } from "./config.js";
 import { watchAndPush } from "./dev.js";
+import { fetchApiSpec } from "./apiSpec.js";
 import { Logger, DefaultLogger } from "../../browser/logging.js";
 
 export async function runFunctionAndLog(
@@ -73,12 +75,10 @@ export async function runFunctionAndLog(
     }
 
     if (errorMessage.includes("Could not find function")) {
-      const functions = (await runSystemQuery(ctx, {
+      const functions = (await fetchApiSpec(ctx, {
         deploymentUrl: args.deploymentUrl,
         adminKey: args.adminKey,
-        functionName: "_system/cli/modules:apiSpec",
         componentPath: args.componentPath,
-        args: {},
       })) as (
         | {
             functionType: "Query" | "Mutation" | "Action";
@@ -269,6 +269,9 @@ function simpleHash(string: string) {
   return hash;
 }
 
+// System query pages are returned as Convex arrays, which can hold at most 8,192 items.
+const MAX_SYSTEM_QUERY_PAGE_SIZE = 8_192;
+
 export async function runSystemPaginatedQuery(
   ctx: Context,
   args: {
@@ -291,7 +294,12 @@ export async function runSystemPaginatedQuery(
         paginationOpts: {
           cursor,
           numItems:
-            args.limit === undefined ? 10000 : args.limit - results.length,
+            args.limit === undefined
+              ? MAX_SYSTEM_QUERY_PAGE_SIZE
+              : Math.min(
+                  MAX_SYSTEM_QUERY_PAGE_SIZE,
+                  args.limit - results.length,
+                ),
         },
       },
     })) as unknown as PaginationResult<Record<string, Value>>;
@@ -302,6 +310,10 @@ export async function runSystemPaginatedQuery(
   return results;
 }
 
+/**
+ * Runs a system query once. If the query fails, the returned promise rejects
+ * with the query's error, or `ctx.crash` is called for a permission error.
+ */
 export async function runSystemQuery(
   ctx: Context,
   args: {
@@ -312,9 +324,10 @@ export async function runSystemQuery(
     args: Record<string, Value>;
   },
 ): Promise<Value> {
-  let onResult: (result: Value) => void;
-  const resultPromise = new Promise<Value>((resolve) => {
-    onResult = resolve;
+  type Outcome = { ok: true; result: Value } | { ok: false; error: Error };
+  let onOutcome: (outcome: Outcome) => void;
+  const outcomePromise = new Promise<Outcome>((resolve) => {
+    onOutcome = resolve;
   });
   const [donePromise, onDone] = waitUntilCalled();
   await subscribe(ctx, {
@@ -325,11 +338,42 @@ export async function runSystemQuery(
     callbacks: {
       onChange: (result) => {
         onDone();
-        onResult(result);
+        onOutcome({ ok: true, result });
+      },
+      onError: (error) => {
+        onDone();
+        onOutcome({ ok: false, error });
       },
     },
   });
-  return resultPromise;
+  const outcome = await outcomePromise;
+  if (outcome.ok) {
+    return outcome.result;
+  }
+  const permissionError = permissionDeniedErrorMessage(
+    outcome.error.toString(),
+  );
+  if (permissionError !== null) {
+    return await ctx.crash({
+      exitCode: 1,
+      errorType: "fatal",
+      printedMessage: chalkStderr.red(permissionError),
+    });
+  }
+  // A system function throws a `ConvexError` for a failure the user should
+  // see, such as reading a secret. Only its message is printed: the stack
+  // trace would show the system function's internals. Exiting through
+  // `ctx.crash` also keeps it out of Sentry, which any other error reaches.
+  const message = convexErrorMessage(outcome.error);
+  if (message !== null) {
+    return await ctx.crash({
+      exitCode: 1,
+      errorType: "fatal",
+      printedMessage: chalkStderr.red(message),
+    });
+  }
+  // eslint-disable-next-line no-restricted-syntax
+  throw outcome.error;
 }
 
 export function formatValue(value: Value) {
@@ -403,6 +447,11 @@ export async function subscribe(
       | {
           onStart?: () => void;
           onChange?: (result: Value) => void;
+          // `BaseConvexClient` reports query results from a WebSocket event
+          // handler, so an error thrown there can't be caught by the caller of
+          // `subscribe` and exits the process. Pass `onError` to receive the
+          // query's error instead.
+          onError?: (error: Error) => void;
           onStop?: () => void;
         }
       | undefined;
@@ -416,22 +465,25 @@ export async function subscribe(
         try {
           result = client.localQueryResultByToken(queryToken)!;
         } catch (err) {
-          // A failed query (e.g. a permission error) throws here. Surface
-          // permission errors cleanly instead of an uncaught stack trace, and
-          // let any other error propagate as before.
-          const permissionError = permissionDeniedErrorMessage(
-            (err as Error).toString(),
-          );
-          if (permissionError !== null) {
-            void ctx.crash({
-              exitCode: 1,
-              errorType: "fatal",
-              printedMessage: chalkStderr.red(permissionError),
-            });
+          if (args.callbacks?.onError) {
+            args.callbacks.onError(err as Error);
             return;
           }
-          // eslint-disable-next-line no-restricted-syntax
-          throw err;
+          // A failed query throws here, inside the WebSocket callback, where
+          // an error that propagates is printed as an uncaught stack trace.
+          // The full error is printed, as `runFunctionAndLog` does, since it
+          // includes the stack trace of the user's function.
+          const errorMessage = (err as Error).toString().trim();
+          const permissionError = permissionDeniedErrorMessage(errorMessage);
+          void ctx.crash({
+            exitCode: 1,
+            errorType: "fatal",
+            printedMessage:
+              permissionError !== null
+                ? chalkStderr.red(permissionError)
+                : `Failed to run query "${args.parsedFunctionName}":\n${chalkStderr.red(errorMessage)}`,
+          });
+          return;
         }
         args.callbacks?.onChange?.(result);
       }
@@ -440,6 +492,9 @@ export async function subscribe(
       // pretend that a Node.js 'ws' library WebSocket is a browser WebSocket
       webSocketConstructor: ws as unknown as typeof WebSocket,
       unsavedChangesWarning: false,
+      // Keep client diagnostics (e.g. WebSocket reconnect notices) off stdout,
+      // which carries the command's result.
+      logger: instantiateStderrLogger(),
     },
   );
   client.setAdminAuth(args.adminKey, args.identity);
@@ -539,6 +594,7 @@ export async function pushToDeployment(
       stagedValidatorDeletionCheck: "no verification", // ditto
       warnOnSlowSchemaValidation: true,
       message: null,
+      agentDocsPointer: "write",
     },
     {
       once: true,

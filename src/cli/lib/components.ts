@@ -21,6 +21,11 @@ import {
   waitForSchema,
 } from "./deploy2.js";
 import { version } from "../version.js";
+import { commandUsesDeployKey } from "./deploymentSelection.js";
+import {
+  type AgentDocsPointerMode,
+  syncAgentDocsPointerBeforePush,
+} from "./aiFiles/agentDocsPointer.js";
 import { ensureHasConvexDependency, functionsDir } from "./utils/utils.js";
 import {
   bundleDefinitions,
@@ -43,12 +48,7 @@ import { typeCheckFunctionsInMode, TypeCheckMode } from "./typecheck.js";
 import { withTmpDir } from "../../bundler/fs.js";
 import { handleDebugBundlePath } from "./debugBundlePath.js";
 import { chalkStderr } from "chalk";
-import {
-  startPushResponseForLogging,
-  redactEnvironmentVariableValues,
-  StartPushRequest,
-  StartPushResponse,
-} from "./deployApi/startPush.js";
+import { StartPushRequest, StartPushResponse } from "./deployApi/startPush.js";
 import { DetailedDeploymentCredentials } from "./api.js";
 import { FinishPushDiff } from "./deployApi/finishPush.js";
 import { Reporter, Span } from "./tracing.js";
@@ -100,6 +100,11 @@ export type PushOptions = {
   // runs never deploy (e.g. codegen).
   warnOnSlowSchemaValidation: boolean;
   message: string | null;
+  // `write` keeps the docs pointer in AGENTS.md and CLAUDE.md when a coding
+  // agent pushes (and on human `convex dev` runs when `allowHumanWrite` is
+  // true); `hint` (deploy) only prints it and never touches a file.
+  agentDocsPointer: AgentDocsPointerMode;
+  allowHumanWrite?: boolean;
 };
 
 export async function runCodegen(
@@ -111,6 +116,19 @@ export async function runCodegen(
   await ensureHasConvexDependency(ctx, "codegen");
 
   const { configPath, projectConfig } = await readProjectConfig(ctx);
+  if (
+    !options.debug &&
+    !options.systemUdfs &&
+    options.codegenOnlyThisComponent === undefined
+  ) {
+    await syncAgentDocsPointerBeforePush({
+      dryRun: options.dryRun,
+      mode: "write",
+      configPath,
+      aiFilesConfig: projectConfig.aiFiles,
+      signedInWithDeployKey: commandUsesDeployKey(ctx),
+    });
+  }
   const functionsDirectoryPath = functionsDir(configPath, projectConfig);
 
   if (options.init) {
@@ -166,6 +184,15 @@ export async function runCodegen(
 
 export async function runPush(ctx: Context, options: PushOptions) {
   const { configPath, projectConfig } = await readProjectConfig(ctx);
+  // Before the push, so an agent whose code fails to push still gets the docs.
+  await syncAgentDocsPointerBeforePush({
+    dryRun: options.dryRun,
+    mode: options.agentDocsPointer,
+    allowHumanWrite: options.allowHumanWrite ?? false,
+    configPath,
+    aiFilesConfig: projectConfig.aiFiles,
+    signedInWithDeployKey: commandUsesDeployKey(ctx),
+  });
   await runComponentsPush(ctx, options, configPath, projectConfig);
 }
 
@@ -465,6 +492,7 @@ async function startComponentsPushAndCodegen(
     componentDefinitions,
     nodeDependencies: appImplementation.externalNodeDependencies,
     nodeVersion: projectConfig.node.nodeVersion,
+    nodeDefaultMemoryMb: projectConfig.node.defaultMemoryMb,
     forCodegen: !!options.codegenOnlyThisComponent,
   };
   if (options.writePushRequest) {
@@ -553,10 +581,7 @@ async function startComponentsPushAndCodegen(
   );
 
   if (options.verbose) {
-    logMessage(
-      "startPush: " +
-        JSON.stringify(startPushResponseForLogging(startPushResponse), null, 2),
-    );
+    logMessage("startPush: " + JSON.stringify(startPushResponse, null, 2));
   }
 
   if (options.codegen) {
@@ -742,14 +767,7 @@ function printDiff(
   opts: { verbose: boolean; dryRun: boolean; deploymentName: string | null },
 ) {
   if (opts.verbose) {
-    const diffString = JSON.stringify(
-      redactEnvironmentVariableValues(
-        finishPushResponse,
-        startPushResponse.environmentVariables,
-      ),
-      null,
-      2,
-    );
+    const diffString = JSON.stringify(finishPushResponse, null, 2);
     logMessage(diffString);
     return;
   }

@@ -1,17 +1,181 @@
 # Changelog
 
-## 1.48.0 (unreleased)
+## Unreleased
 
+- When a coding agent runs `npx convex dev` without a Convex login, the CLI now
+  points it to https://convex.dev/auth.md, which explains how to get a cloud
+  deployment without an account. With `--once`, it prints again on exit; in
+  watch mode, it prints after the first push.
+- `npx convex dev` now exits with the error's exit code (1 unless the error sets
+  another) when a push fails with an error it can't retry, such as declining
+  the large index confirmation with `--prod`. Previously, it printed the error
+  and exited with code 0, with or without `--once`.
+- `signJwt` is now a standalone function you import from `convex/server`, and
+  it works in actions and HTTP actions in the default Convex runtime as well as
+  mutations. `ctx.auth.signJwt` in mutations is deprecated in favor of it and
+  signs the same tokens.
+- The docs in the `convex` package now include a copy of
+  https://convex.dev/auth.md, which tells coding agents how to put an app online
+  for a user with no Convex account. The section `npx convex dev` adds to
+  `AGENTS.md`, and the `AGENTS.md` in the package, point to the copy.
+
+## 1.51.2
+
+- `npx convex dev` now adds a short section to your project's `AGENTS.md` file,
+  and to `CLAUDE.md` if you have one, that tells coding agents to read the
+  Convex docs in `node_modules/convex/docs/`. These docs match the version of
+  Convex you have installed. `npx convex init` and `npx convex codegen` add it
+  too. The CLI doesn't add it in CI or when it uses a deploy key. To turn it
+  off, run `npx convex ai-files disable`.
+- The `convex` package now includes an `AGENTS.md` file, and the
+  `convex/README.md` file the CLI creates in new projects points to the docs in
+  the package.
+- When a CLI command fails because of an error from the deployment, the CLI now
+  prints just the error's message instead of a stack trace. The MCP server
+  returns that message to the agent.
+- The MCP `status` tool now reports which tools can use each deployment, in a
+  new `allowedTools` field: `"all"`, `"readOnly"` (no tools that change
+  anything) or `"metadataOnly"` (no tools that change anything or read your
+  data).
+- `npx convex deployment create --help` now uses `"in 3 days"` as the
+  `--expiration` example, which works on the free plan.
+- Updated the `ws` dependency to 8.23.1.
+- Fixed a bug where dependencies from your own repository, declared with a
+  `workspace:`, `link:` or `portal:` specifier, were installed from npm when
+  `externalPackages` in `convex.json` included them (for example with
+  `["*"]`). If an npm package with the same name and version existed, your
+  deployment ran that package instead of your code. These dependencies are now
+  always bundled.
+- Fixed a bug where MCP tools could use a production deployment without
+  `--cautiously-allow-production-pii` or
+  `--dangerously-enable-production-deployments`, when the agent selected it by
+  name or the CLI used a production deploy key or `--admin-key`. Now `data`,
+  `logs` and `runOneoffQuery` need one of these flags for every production
+  deployment, and `run` and the environment variable tools need
+  `--dangerously-enable-production-deployments`.
+- Fixed a bug where the MCP server exited when a tool call failed on the
+  deployment, for example when an agent called `data` with an invalid cursor.
+  The agent now gets the error, and the MCP server keeps running.
+- Fixed `npx convex function-spec`, the MCP `functionSpec` tool, and the
+  function suggestions of `npx convex run` timing out on deployments with many
+  functions.
+- Fixed local deployments failing to start when the path of the Convex cache
+  directory contains spaces or special shell characters. The CLI also no longer
+  starts a shell to make the local backend executable, which some security
+  monitoring tools flagged.
+- Fixed a bug where `npx convex run --watch` crashed when the query threw an
+  error. It now prints the error, like `npx convex run`.
+- Fixed a bug where `npx convex dev` with an anonymous deployment could print
+  `View the Convex dashboard at null` instead of the URL of the local dashboard.
+
+## 1.51.1
+
+- Fixed `npx convex plugins install` failing for Claude Code with
+  `Plugin "convex" not found`. The command now installs the plugin from the
+  Convex plugin marketplace.
+- The Convex MCP server now uses the dev deployment set in `CONVEX_DEPLOYMENT`
+  when it isn't your default dev deployment in the project. Previously, tools
+  like `run`, `data` and `logs` ran against your default dev deployment.
+- `externalPackages` in `convex.json` now applies to packages imported through
+  pnpm workspace packages, which were bundled instead of marked external.
+- CLI commands now print reconnect notices to stderr instead of stdout, and
+  `npx convex run --watch` prints function logs to stderr. Command output such
+  as query results stays on stdout.
+- Clients now wait 3 seconds before reconnecting when a text search index
+  exceeds its in-memory limit.
+
+## 1.51.0
+
+- Node actions can now run with 2048 MiB of memory. Set `node.defaultMemoryMb`
+  to `2048` in `convex.json` to give every Node action in the deployment more
+  memory. The default stays at 512 MiB. Node actions bill action compute at the
+  memory size you set. See
+  [Configuring Node.js action memory](https://docs.convex.dev/config/convex.json#configuring-nodejs-action-memory).
+- `npx convex ai-files install` and `npx convex ai-files update` now remove
+  Convex agent skills that were deleted upstream.
+- `npx convex deployment create --help` now documents the `--class` option.
+
+## 1.50.0
+
+- The CLI can now quickly switch between multiple Convex accounts with aliases
+  like `work` and `personal`. Log into additional accounts and associate it with
+  the current directory with `npx convex login --account work --select`, then
+  select an account for another directory with `npx convex account select work`.
+  Supports setting a default (initialized to your current login). See
+  `npx convex@latest account --help` for more details. `CONVEX_ACCOUNT`
+  overrides the directory selection. Upgrade each project's `convex` dependency
+  to use these selections with project commands, and use `npx convex@latest` for
+  account management in projects that still have an older CLI installed.
+- CLI credential files now restrict access to their owner on macOS and Linux,
+  including existing `~/.convex/config.json` files and account credentials in
+  `~/.convex/accounts/`.
+- `npx convex export` can create an export without downloading it. Omit `--path`
+  to download it later from the dashboard link, or pass `--path` to download it
+  immediately. Canceled exports are now reported as failures.
+- Fixed `npx convex dev --once --start` returning success when the command
+  passed to `--start` failed.
+- Fixed `npx convex dev --once --skip-push` leaving a local backend running
+  after the command exited.
+- Fixed child component import paths in a component's `_generated/api.ts`
+  pointing to the wrong directory.
+- The types of `ctx.auth.signJwt` now match what deployments accept. `claims` is
+  required and must include an `aud` claim: a non-empty string or a non-empty
+  array of non-empty strings identifying the intended audiences. The `jti` claim
+  is typed as a string, and the docs note that Convex sets a random one when you
+  don't pass your own.
+- Starting with `convex` 1.50.0, a scheduled mutation that calls
+  `ctx.scheduler.cancel` on its own scheduled function ID throws
+  `ScheduledFunctionCancelingItself`. If the error is not caught, the mutation
+  rolls back and its scheduled function is marked as failed. Older versions
+  keep the previous behavior: the cancellation does nothing and logs a
+  deprecation warning. Remove self-cancellation calls; return from the mutation
+  to finish it instead.
+
+## 1.49.0
+
+- New `npx convex plugins install` command, which installs the Convex plugin for
+  Claude Code and Codex on macOS and Linux. It works with the terminal CLIs, the
+  desktop apps and the VS Code extensions. Running it again upgrades the plugin
+  to the latest version.
+- This version drops support for Node.js 20. Please update to Node.js 22 or
+  newer.
+- Adds the `v.function({ fnType, args, returns })` validator, which validates
+  that a value is a well-formed function handle. You can specify `fnType`,
+  `args`, and `returns` for TypeScript typechecking and including type
+  signatures in codegen, but they are not checked when running functions or
+  writing to a table at runtime. The inferred type of `v.function()` is
+  `FunctionHandle_future`, which has the same type semantics as
+  `FunctionReference_future`. When incorporating `v.function()` into your
+  codebase, existing code that uses the `FunctionHandle` type may need to be
+  updated to use `FunctionHandle_future`.
+
+## 1.48.0
+
+- Security fixes for
+  [GHSA-qw8j-4xj7-6f28](https://github.com/convex/convex-backend/security/advisories/GHSA-qw8j-4xj7-6f28)
+  and
+  [GHSA-9mw5-7p28-rvv4](https://github.com/convex/convex-backend/security/advisories/GHSA-9mw5-7p28-rvv4).
+- Convex deployments can now sign their own JWTs with an internally managed
+  key-pair. The `ctx.auth.signJwt` API is available in mutations. The JWTs can
+  be verified with the public key in the JWKS hosted at
+  `${CONVEX_CLOUD_URL}/.well-known/jwks.json`.
 - `npx convex dev --verbose` and `npx convex deploy --verbose` no longer print
   environment variable values. The logged list of environment variables shows
   every value as `<redacted>`, and values of 8 or more characters are also
   redacted wherever else they appear in the logged push response and diff, such
   as auth providers that `auth.config.ts` builds from `process.env`.
+- When an AI agent runs `npx convex env list` or `npx convex env default list`,
+  they now list only names by default, so secrets stay out of the agent's
+  context. Agents are detected from the environment variables they set. Pass
+  `--include-values` to print the values.
 
 - Fixed `npx convex ai-files install` and `npx convex ai-files update` reporting
-  success and exiting 0 when the guidelines download or the agent skills
-  install failed. They now exit with code 1.
+  success and exiting 0 when the guidelines download or the agent skills install
+  failed. They now exit with code 1.
 
+- `ctx.storage.store()` and `ctx.storage.get()` are now available in mutations,
+  not just actions. Files stored and read in a mutation count toward its
+  transaction limits.
 
 ## 1.47.0
 
