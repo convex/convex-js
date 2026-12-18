@@ -39,7 +39,12 @@ export function* walkDir(
       }
       yield { isDir: true, path: childPath, depth };
       yield* walkDir(fs, childPath, shouldSkipDir, depth + 1);
-    } else if (dirEntry.isFile()) {
+    } else if (
+      dirEntry.isFile() ||
+      (dirEntry.isSymbolicLink() &&
+        fs.exists(childPath) &&
+        fs.stat(childPath).isFile())
+    ) {
       yield { isDir: false, path: childPath, depth };
     }
   }
