@@ -20,4 +20,14 @@ describe("ArrayBuffers from another context", () => {
     expect(getConvexSize(external)).toBe(getConvexSize(local));
     expect(compareValues(external, local)).toBe(0);
   });
+
+  it("preserves bytes when a buffer has a custom display tag", () => {
+    const buffer = runInNewContext(
+      "new Uint8Array([0, 1, 127, 255]).buffer",
+    ) as ArrayBuffer;
+    Object.defineProperty(buffer, Symbol.toStringTag, { value: "Preview" });
+    expect(convexToJson(buffer)).toEqual(convexToJson(local));
+    expect(getConvexSize(buffer)).toBe(getConvexSize(local));
+    expect(compareValues(buffer, local)).toBe(0);
+  });
 });
