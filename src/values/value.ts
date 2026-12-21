@@ -7,6 +7,7 @@
  */
 import * as Base64 from "./base64.js";
 import { isSimpleObject } from "../common/index.js";
+import { isArrayBuffer } from "./array_buffer.js";
 
 const LITTLE_ENDIAN = true;
 // This code is used by code that may not have bigint literals.
@@ -383,7 +384,7 @@ function convexToJsonInternal(
   if (typeof value === "string") {
     return value;
   }
-  if (value instanceof ArrayBuffer) {
+  if (isArrayBuffer(value)) {
     return { $bytes: Base64.fromByteArray(new Uint8Array(value)) };
   }
   if (value instanceof CommitTsPlaceholder) {

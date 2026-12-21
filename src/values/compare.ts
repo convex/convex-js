@@ -1,5 +1,6 @@
 import { CommitTsPlaceholder, MAX_INT64, Value } from "./value.js";
 import { compareUTF8 } from "./compare_utf8.js";
+import { isArrayBuffer } from "./array_buffer.js";
 
 export function compareValues(k1: Value | undefined, k2: Value | undefined) {
   return compareAsTuples(makeComparable(k1), makeComparable(k2));
@@ -134,7 +135,7 @@ function makeComparable(v: Value | undefined): [number, any] {
   if (typeof v === "string") {
     return [5, v];
   }
-  if (v instanceof ArrayBuffer) {
+  if (isArrayBuffer(v)) {
     return [6, Array.from(new Uint8Array(v)).map(makeComparable)];
   }
   if (Array.isArray(v)) {

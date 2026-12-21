@@ -25,6 +25,7 @@
 
 import { CommitTsPlaceholder, type Value } from "./value.js";
 import { isSimpleObject } from "../common/index.js";
+import { isArrayBuffer } from "./array_buffer.js";
 
 /**
  * Calculate the size in bytes of a Convex value.
@@ -64,7 +65,7 @@ export function getConvexSize(value: Value | undefined): number {
     // Use TextEncoder to get the actual UTF-8 byte length
     return 2 + getUtf8ByteLength(value);
   }
-  if (value instanceof ArrayBuffer) {
+  if (isArrayBuffer(value)) {
     // Bytes: 1 byte type marker + byte array length + 1 byte terminator
     return 2 + value.byteLength;
   }
