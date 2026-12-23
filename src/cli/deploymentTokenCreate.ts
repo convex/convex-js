@@ -1,4 +1,6 @@
 import { Command } from "@commander-js/extra-typings";
+import type { paths as PlatformManagementPaths } from "@convex-dev/platform/managementApi";
+import { InvalidArgumentError } from "commander";
 import { oneoffContext } from "../bundler/context.js";
 import { logFinishedStep, logOutput, showSpinner } from "../bundler/log.js";
 import { loadSelectedDeploymentCredentials } from "./lib/api.js";
@@ -14,6 +16,23 @@ import {
   typedPlatformClient,
 } from "./lib/utils/utils.js";
 
+type AllowedActions = NonNullable<
+  PlatformManagementPaths["/deployments/{deployment_name}/create_deploy_key"]["post"]["requestBody"]["content"]["application/json"]["allowedActions"]
+>;
+
+// The names go to the API as typed, so a new action needs no new CLI version.
+function parseAllowedActions(value: string): AllowedActions {
+  const actions = value
+    .split(",")
+    .map((action) => action.trim())
+    .filter((action) => action !== "");
+  if (actions.length === 0) {
+    // eslint-disable-next-line no-restricted-syntax
+    throw new InvalidArgumentError("Pass at least one action.");
+  }
+  return actions as AllowedActions;
+}
+
 export const deploymentTokenCreate = new Command("create")
   .summary("Create an access token")
   .description(
@@ -24,6 +43,7 @@ export const deploymentTokenCreate = new Command("create")
       `• Save a new deploy key in \`${ENV_VAR_FILE_PATH}\`: \`npx convex deployment token create my-token --save-env\``,
       "• Save a new deploy key in a custom env file: `npx convex deployment token create ci-token --save-env .env.production`",
       "• Create a key for the project's prod: `npx convex deployment token create ci-token --deployment prod`",
+      "• Create a key with limited permissions: `npx convex deployment token create ci-token --allowed-actions deployment:deploy,deployment:data:view`",
     ].join("\n"),
   )
   .argument("<name>", "Name for the new deploy key")
@@ -31,6 +51,11 @@ export const deploymentTokenCreate = new Command("create")
   .option(
     "--save-env [path]",
     `Save the new key as ${CONVEX_DEPLOY_KEY_ENV_VAR_NAME} in an env file instead of printing it. Defaults to ${ENV_VAR_FILE_PATH}.`,
+  )
+  .option(
+    "--allowed-actions <actions>",
+    "Comma-separated list of the actions the key can perform, e.g. `deployment:deploy,deployment:data:view`. Defaults to every action you can perform on the deployment. See https://docs.convex.dev/management-api/create-deploy-key for the list.",
+    parseAllowedActions,
   )
   .addDeploymentSelectionOptions(actionDescription("Create a deploy key for"))
   .showHelpAfterError()
@@ -69,7 +94,12 @@ export const deploymentTokenCreate = new Command("create")
       "/deployments/{deployment_name}/create_deploy_key",
       {
         params: { path: { deployment_name: deploymentName } },
-        body: { name },
+        body: {
+          name,
+          ...(options.allowedActions && {
+            allowedActions: options.allowedActions,
+          }),
+        },
       },
     );
     const deployKey = response.data!.deployKey;
